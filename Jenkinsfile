@@ -1,19 +1,22 @@
 pipeline {
     agent any
 
-    // Tool names must match Manage Jenkins -> Tools (Atelier 3)
     tools {
         jdk 'JAVA_HOME'
         maven 'M2_HOME'
     }
 
-    // Start the build when GitHub sends a push event (webhook)
     triggers {
         githubPush()
     }
 
     options {
-        skipDefaultCheckout(true)   // we do the checkout ourselves in the first stage
+        skipDefaultCheckout(true)
+    }
+
+    environment {
+        // CHANGE: your Docker Hub username, lowercase
+        DOCKER_IMAGE = 'mohamedazizkalboussi/backend-gestion-projets'
     }
 
     stages {
@@ -50,16 +53,43 @@ pipeline {
                 archiveArtifacts artifacts: 'backend/target/*.jar', fingerprint: true
             }
         }
+
+        stage('Docker Build') {
+            steps {
+                dir('backend') {
+                    sh 'docker build -t $DOCKER_IMAGE:$BUILD_NUMBER -t $DOCKER_IMAGE:latest .'
+                }
+            }
+        }
+
+        stage('Docker Push') {
+            steps {
+                withCredentials([usernamePassword(credentialsId: 'dockerhub-creds',
+                                                  usernameVariable: 'DH_USER',
+                                                  passwordVariable: 'DH_PASS')]) {
+                    sh '''
+                        echo "$DH_PASS" | docker login -u "$DH_USER" --password-stdin
+                        docker push $DOCKER_IMAGE:$BUILD_NUMBER
+                        docker push $DOCKER_IMAGE:latest
+                    '''
+                }
+            }
+            post {
+                always {
+                    sh 'docker logout || true'
+                }
+            }
+        }
     }
 
     post {
         success {
-            echo 'Build OK: backend/target/*.jar archived.'
+            echo 'Build OK: jar archived and image pushed to Docker Hub.'
         }
         failure {
-            mail to: 'mohamedazizkalbousi@gmail.com',
-                 subject: "FAILED: ${env.JOB_NAME} #${env.BUILD_NUMBER}",
-                 body: """The Jenkins build failed.
+            emailext to: 'mohamedazizkalbousi@gmail.com',
+                     subject: "FAILED: ${env.JOB_NAME} #${env.BUILD_NUMBER}",
+                     body: """The Jenkins build failed.
 
 Job: ${env.JOB_NAME}
 Build number: ${env.BUILD_NUMBER}
