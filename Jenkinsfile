@@ -77,6 +77,8 @@ pipeline {
             post {
                 always {
                     sh 'docker logout || true'
+                    sh 'docker rmi $DOCKER_IMAGE:$BUILD_NUMBER || true'
+                    sh 'docker image prune -f || true'
                 }
             }
         }
