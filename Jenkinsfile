@@ -1,6 +1,7 @@
 pipeline {
     agent any
 
+    // Tool names must match Manage Jenkins -> Tools
     tools {
         jdk 'JAVA_HOME'
         maven 'M2_HOME'
@@ -12,11 +13,16 @@ pipeline {
 
     options {
         skipDefaultCheckout(true)
+        disableConcurrentBuilds()
+        timeout(time: 30, unit: 'MINUTES')
+        // keep the VM disk clean: 5 builds, jars of the last 2 only
+        buildDiscarder(logRotator(numToKeepStr: '5', artifactNumToKeepStr: '2'))
     }
 
     environment {
-        // CHANGE: your Docker Hub username, lowercase
         DOCKER_IMAGE = 'mohamedazizkalboussi/backend-gestion-projets'
+        // pinned scanner version (see SonarSource docs)
+        SONAR_SCANNER_GOAL = 'org.sonarsource.scanner.maven:sonar-maven-plugin:5.7.0.6970:sonar'
     }
 
     stages {
@@ -30,7 +36,8 @@ pipeline {
         stage('Unit Tests') {
             steps {
                 dir('backend') {
-                    sh 'mvn clean test'
+                    // also produces target/site/jacoco/jacoco.xml (coverage)
+                    sh 'mvn -B -ntp clean test'
                 }
             }
             post {
@@ -40,10 +47,28 @@ pipeline {
             }
         }
 
+        // Analysis + Quality Gate in one stage: the scanner itself waits for the gate result
+        // (sonar.qualitygate.wait=true), so no webhook from SonarQube to Jenkins is needed.
+        stage('SonarQube Analysis + Quality Gate') {
+            steps {
+                dir('backend') {
+                    withSonarQubeEnv('SonarQube') {
+                        // the token is read from the SONAR_TOKEN env variable (never written in a file)
+                        sh '''
+                            SONAR_TOKEN="$SONAR_AUTH_TOKEN" mvn -B -ntp $SONAR_SCANNER_GOAL \
+                                -Dsonar.qualitygate.wait=true \
+                                -Dsonar.qualitygate.timeout=300
+                        '''
+                    }
+                }
+            }
+        }
+
+        // Only reached if the Quality Gate passed
         stage('Package (target)') {
             steps {
                 dir('backend') {
-                    sh 'mvn package -DskipTests'
+                    sh 'mvn -B -ntp package -DskipTests'
                 }
             }
         }
@@ -86,7 +111,7 @@ pipeline {
 
     post {
         success {
-            echo 'Build OK: jar archived and image pushed to Docker Hub.'
+            echo 'Build OK: tests + SonarQube Quality Gate passed, jar archived, image pushed.'
         }
         failure {
             emailext to: 'mohamedazizkalbousi@gmail.com',
